@@ -11,10 +11,12 @@ import {
   auditWorktreeEntries,
   classifyDevServer,
   classifySession,
+  createPolicy,
   describeDevServer,
   expectedWorktreePath,
   isDeleteOnlyPush,
   localConflicts,
+  loadPolicy,
   matchingHotspots,
   parseBranchIdentity,
   parseOptions,
@@ -61,6 +63,43 @@ test("한 낱말 옵션과 여러 번 준 --path 는 그대로 담는다", () =>
   const parsed = parseOptions(["--json", "--path", "web/app", "--path", "web/shared"]);
   assert.equal(parsed.json, true);
   assert.deepEqual(parsed.path, ["web/app", "web/shared"]);
+});
+
+test("다른 프로젝트의 작업자·작업명·포트 정책을 설정으로 만든다", () => {
+  const policy = createPolicy({
+    allowedAIs: ["codex"],
+    allowedWorkers: ["alice", "bob"],
+    integrationOwner: "alice",
+    taskPattern: "^[a-z]+(?:-[a-z]+)*$",
+    fallbackPort: 4000,
+    portStart: 4100,
+    portEnd: 4199,
+  });
+  assert.deepEqual(parseBranchIdentity("codex/bob/fix-login", policy), {
+    ai: "codex",
+    worker: "bob",
+    task: "fix-login",
+  });
+  assert.equal(policy.fallbackPort, 4000);
+  assert.throws(() => parseBranchIdentity("claude/bob/fix-login", policy), /허용되지 않은 AI/u);
+});
+
+test("설정 경로는 대상 저장소와 환경 변수에서 읽는다", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "git-session-config-"));
+  const configPath = path.join(root, "team-policy.json");
+  fs.writeFileSync(
+    configPath,
+    JSON.stringify({ allowedWorkers: ["alice"], integrationOwner: "alice" }),
+    "utf8",
+  );
+  assert.deepEqual(loadPolicy(root, { GIT_SESSION_CONFIG: "team-policy.json" }).allowedWorkers, [
+    "alice",
+  ]);
+});
+
+test("상태 파일명과 정규식 플래그의 위험한 설정을 거부한다", () => {
+  assert.throws(() => createPolicy({ registryName: "../outside" }), /registryName/u);
+  assert.throws(() => createPolicy({ taskPatternFlags: "ug" }), /g 또는 y/u);
 });
 
 test("허용된 AI와 여섯 작업자의 한글 브랜치를 받는다", () => {
@@ -444,6 +483,7 @@ test("PR 템플릿과 GitHub 정책 검사가 같은 필수 항목을 사용한�
     workflow,
     /node --test scripts\/dev-port\.test\.mjs scripts\/dev-runner\.test\.mjs scripts\/git-session-manager\.test\.mjs/u,
   );
+  assert.match(workflow, /tooling\/git-session-harness\/install\.test\.mjs/u);
   assert.match(workflow, /check-pr --event/u);
   assert.match(workflow, /check-guards/u);
 });
@@ -461,7 +501,21 @@ test("로컬 원격 저장소에서 start가 브랜치·worktree·claim을 함�
     execute("git", ["config", "user.name", "Harness Test"], controlRoot);
     execute("git", ["config", "user.email", "harness@example.com"], controlRoot);
     fs.writeFileSync(path.join(controlRoot, "README.md"), "# test\n", "utf8");
-    execute("git", ["add", "README.md"], controlRoot);
+    fs.writeFileSync(
+      path.join(controlRoot, ".git-session.json"),
+      JSON.stringify({
+        allowedAIs: POLICY.allowedAIs,
+        allowedWorkers: POLICY.allowedWorkers,
+        integrationOwner: POLICY.integrationOwner,
+        taskPattern: "^[가-힣]+(?:-[가-힣]+)*$",
+        taskPatternFlags: "u",
+        ownerOnlyPaths: POLICY.ownerOnlyPaths,
+        hotspots: POLICY.hotspots,
+        registryName: "six-opening",
+      }),
+      "utf8",
+    );
+    execute("git", ["add", "README.md", ".git-session.json"], controlRoot);
     execute("git", ["commit", "-m", "init"], controlRoot);
     execute("git", ["remote", "add", "origin", remote], controlRoot);
     execute("git", ["push", "-u", "origin", "main"], controlRoot);

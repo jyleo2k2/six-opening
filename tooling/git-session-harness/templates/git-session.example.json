@@ -1,0 +1,27 @@
+{
+  "defaultBranch": "main",
+  "allowedAIs": ["codex", "claude"],
+  "allowedWorkers": ["owner"],
+  "taskPattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+  "taskPatternFlags": "u",
+  "integrationOwner": "owner",
+  "rolloutAt": "1970-01-01T00:00:00.000Z",
+  "fallbackPort": 3000,
+  "portStart": 3100,
+  "portEnd": 3199,
+  "devServerStaleHours": 12,
+  "ownerOnlyPaths": ["AGENTS.md", "CLAUDE.md"],
+  "hotspots": ["AGENTS.md", "CLAUDE.md", ".gitignore"],
+  "guardPairs": false,
+  "requiredPrSections": [
+    "## 작업 정보",
+    "## 변경 요약",
+    "## 작업 범위",
+    "## 공유 핫스팟",
+    "## 계약 변경",
+    "## 검증"
+  ],
+  "hooksPath": ".githooks",
+  "registryName": null,
+  "devServer": null
+}

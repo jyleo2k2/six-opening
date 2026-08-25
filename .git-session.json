@@ -1,0 +1,49 @@
+{
+  "defaultBranch": "main",
+  "allowedAIs": ["codex", "claude"],
+  "allowedWorkers": ["이재용", "이호연", "김설빈", "강소정", "박혜준", "김경렬"],
+  "taskPattern": "^[가-힣]+(?:-[가-힣]+)*$",
+  "taskPatternFlags": "u",
+  "integrationOwner": "이재용",
+  "rolloutAt": "2026-08-12T00:00:00+09:00",
+  "fallbackPort": 3000,
+  "portStart": 3100,
+  "portEnd": 3199,
+  "devServerStaleHours": 12,
+  "ownerOnlyPaths": [
+    "AGENTS.md",
+    "CLAUDE.md",
+    "docs/영웅키움_기획_통합문서_v2.md",
+    "docs/기술스택.md"
+  ],
+  "hotspots": [
+    "AGENTS.md",
+    "CLAUDE.md",
+    ".gitignore",
+    "web/app",
+    "web/shared",
+    "web/package.json",
+    "web/package-lock.json",
+    "docs/영웅키움_기획_통합문서_v2.md",
+    "docs/기술스택.md",
+    "docs/디자인시스템.md"
+  ],
+  "guardPairs": true,
+  "requiredPrSections": [
+    "## 작업 정보",
+    "## 변경 요약",
+    "## 작업 범위",
+    "## 공유 핫스팟",
+    "## 계약 변경",
+    "## 검증"
+  ],
+  "hooksPath": ".githooks",
+  "registryName": "six-opening",
+  "devServer": {
+    "cwd": "web",
+    "command": "node",
+    "args": ["node_modules/next/dist/bin/next", "dev", "-p", "{port}"],
+    "dependencyCheck": "node_modules/next/dist/bin/next",
+    "installCommand": "npm ci"
+  }
+}
