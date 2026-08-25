@@ -6,13 +6,15 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-export const POLICY = Object.freeze({
+const DEFAULT_POLICY = Object.freeze({
   defaultBranch: "main",
   allowedAIs: ["codex", "claude"],
-  allowedWorkers: ["이재용", "이호연", "김설빈", "강소정", "박혜준", "김경렬"],
-  taskPattern: /^[가-힣]+(?:-[가-힣]+)*$/u,
-  integrationOwner: "이재용",
-  rolloutAt: "2026-08-12T00:00:00+09:00",
+  allowedWorkers: ["owner"],
+  taskPattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+  taskPatternFlags: "u",
+  integrationOwner: "owner",
+  rolloutAt: "1970-01-01T00:00:00.000Z",
+  fallbackPort: 3000,
   portStart: 3100,
   portEnd: 3199,
   /**
@@ -23,37 +25,103 @@ export const POLICY = Object.freeze({
    * 넘기면 그 서버가 보여 주는 코드는 이미 지금 브랜치가 아니다.
    */
   devServerStaleHours: 12,
-  ownerOnlyPaths: [
-    "AGENTS.md",
-    "CLAUDE.md",
-    "docs/영웅키움_기획_통합문서_v2.md",
-    "docs/기술스택.md",
+  ownerOnlyPaths: ["AGENTS.md", "CLAUDE.md"],
+  hotspots: ["AGENTS.md", "CLAUDE.md", ".gitignore"],
+  guardPairs: true,
+  requiredPrSections: [
+    "## 작업 정보",
+    "## 변경 요약",
+    "## 작업 범위",
+    "## 공유 핫스팟",
+    "## 계약 변경",
+    "## 검증",
   ],
-  hotspots: [
-    "AGENTS.md",
-    "CLAUDE.md",
-    ".gitignore",
-    "web/app",
-    "web/shared",
-    "web/package.json",
-    "web/package-lock.json",
-    "docs/영웅키움_기획_통합문서_v2.md",
-    "docs/기술스택.md",
-    "docs/디자인시스템.md",
-  ],
+  hooksPath: ".githooks",
+  registryName: null,
+  devServer: null,
 });
 
-const REGISTRY_FILE = "six-opening-sessions.json";
-const LOCK_FILE = "six-opening-sessions.lock";
+function repositoryRootForConfig(cwd = process.cwd()) {
+  const result = spawnSync("git", ["rev-parse", "--show-toplevel"], {
+    cwd,
+    encoding: "utf8",
+    shell: false,
+    windowsHide: true,
+  });
+  return result.status === 0 ? path.resolve(result.stdout.trim()) : path.resolve(cwd);
+}
+
+export function createPolicy(config = {}) {
+  const merged = {
+    ...DEFAULT_POLICY,
+    ...config,
+    allowedAIs: [...(config.allowedAIs ?? DEFAULT_POLICY.allowedAIs)],
+    allowedWorkers: [...(config.allowedWorkers ?? DEFAULT_POLICY.allowedWorkers)],
+    ownerOnlyPaths: [...(config.ownerOnlyPaths ?? DEFAULT_POLICY.ownerOnlyPaths)],
+    hotspots: [...(config.hotspots ?? DEFAULT_POLICY.hotspots)],
+    requiredPrSections: [...(config.requiredPrSections ?? DEFAULT_POLICY.requiredPrSections)],
+    devServer: config.devServer ? { ...config.devServer } : null,
+  };
+  if (merged.allowedAIs.length === 0 || merged.allowedWorkers.length === 0) {
+    throw new Error("allowedAIs·allowedWorkers는 하나 이상이어야 합니다.");
+  }
+  if (!merged.allowedWorkers.includes(merged.integrationOwner)) {
+    throw new Error("integrationOwner는 allowedWorkers에 포함돼야 합니다.");
+  }
+  if (
+    !Number.isInteger(merged.fallbackPort) ||
+    !Number.isInteger(merged.portStart) ||
+    !Number.isInteger(merged.portEnd) ||
+    merged.fallbackPort < 1 ||
+    merged.fallbackPort > 65535 ||
+    merged.portStart < 1 ||
+    merged.portEnd > 65535 ||
+    merged.portStart > merged.portEnd
+  ) {
+    throw new Error("개발 포트 범위가 잘못됐습니다.");
+  }
+  if (typeof merged.hooksPath !== "string" || merged.hooksPath.length === 0) {
+    throw new Error("hooksPath는 비어 있지 않은 문자열이어야 합니다.");
+  }
+  if (merged.registryName && !/^[A-Za-z0-9._-]+$/u.test(merged.registryName)) {
+    throw new Error("registryName에는 영문·숫자·점·밑줄·하이픈만 사용할 수 있습니다.");
+  }
+  if (
+    merged.devServer &&
+    (typeof merged.devServer.command !== "string" ||
+      merged.devServer.command.length === 0 ||
+      !Array.isArray(merged.devServer.args) ||
+      merged.devServer.args.some((value) => typeof value !== "string"))
+  ) {
+    throw new Error("devServer.command와 devServer.args를 올바르게 지정해야 합니다.");
+  }
+  const taskPattern = new RegExp(merged.taskPattern, merged.taskPatternFlags);
+  if (taskPattern.global || taskPattern.sticky) {
+    throw new Error("taskPatternFlags에는 g 또는 y를 사용할 수 없습니다.");
+  }
+  return Object.freeze({ ...merged, taskPattern });
+}
+
+export function loadPolicy(cwd = process.cwd(), environment = process.env) {
+  const repositoryRoot = repositoryRootForConfig(cwd);
+  const candidates = [
+    environment.GIT_SESSION_CONFIG
+      ? path.resolve(repositoryRoot, environment.GIT_SESSION_CONFIG)
+      : null,
+    path.join(repositoryRoot, ".git-session.json"),
+  ].filter(Boolean);
+  const configPath = candidates.find((candidate) => fs.existsSync(candidate));
+  if (!configPath) return createPolicy();
+  try {
+    return createPolicy(JSON.parse(fs.readFileSync(configPath, "utf8")));
+  } catch (error) {
+    throw new Error(`Git 세션 설정을 읽을 수 없습니다: ${configPath} (${error.message})`);
+  }
+}
+
+export const POLICY = loadPolicy();
+
 const REGISTRY_VERSION = 1;
-const REQUIRED_PR_SECTIONS = [
-  "## 작업 정보",
-  "## 변경 요약",
-  "## 작업 범위",
-  "## 공유 핫스팟",
-  "## 계약 변경",
-  "## 검증",
-];
 
 export class SessionError extends Error {
   constructor(message) {
@@ -117,18 +185,18 @@ export function parseBranchIdentity(branch, policy = POLICY) {
   const parts = normalized.split("/");
   if (parts.length !== 3) {
     throw new SessionError(
-      `브랜치는 {사용AI}/{작업자이름}/{한글-작업명} 세 구간이어야 합니다: ${branch}`,
+      `브랜치는 {AI}/{작업자}/{작업명} 세 구간이어야 합니다: ${branch}`,
     );
   }
   const [ai, worker, task] = parts;
   if (!policy.allowedAIs.includes(ai)) {
-    throw new SessionError(`사용AI는 codex 또는 claude만 허용합니다: ${ai}`);
+    throw new SessionError(`허용되지 않은 AI입니다: ${ai} (허용: ${policy.allowedAIs.join(", ")})`);
   }
   if (!policy.allowedWorkers.includes(worker)) {
     throw new SessionError(`허용되지 않은 작업자입니다: ${worker}`);
   }
   if (!policy.taskPattern.test(task)) {
-    throw new SessionError(`작업명은 한글 낱말과 단어 사이 하이픈만 허용합니다: ${task}`);
+    throw new SessionError(`작업명이 설정된 형식과 다릅니다: ${task} (${policy.taskPattern})`);
   }
   return { ai, worker, task };
 }
@@ -250,12 +318,16 @@ function assertOwnerScope(identity, scopes, policy = POLICY) {
   }
 }
 
+function registryStem(context, policy = POLICY) {
+  return policy.registryName || path.basename(context.controlRoot);
+}
+
 function registryPath(context) {
-  return path.join(context.commonGitDir, REGISTRY_FILE);
+  return path.join(context.commonGitDir, `${registryStem(context)}-sessions.json`);
 }
 
 function lockPath(context) {
-  return path.join(context.commonGitDir, LOCK_FILE);
+  return path.join(context.commonGitDir, `${registryStem(context)}-sessions.lock`);
 }
 
 function emptyRegistry() {
@@ -606,16 +678,16 @@ function requiredPaths(context, options) {
 }
 
 function configureHooks(context) {
-  git(["config", "core.hooksPath", ".githooks"], context.root);
+  git(["config", "core.hooksPath", POLICY.hooksPath], context.root);
 }
 
 function commandStart(options) {
   const context = repositoryContext();
   if (!samePath(context.root, context.controlRoot)) {
-    throw new SessionError("start는 루트 main 관제 worktree에서만 실행합니다.");
+    throw new SessionError(`start는 루트 ${POLICY.defaultBranch} 관제 worktree에서만 실행합니다.`);
   }
   if (currentBranch(context.root) !== POLICY.defaultBranch) {
-    throw new SessionError("start는 main 브랜치에서만 실행합니다.");
+    throw new SessionError(`start는 ${POLICY.defaultBranch} 브랜치에서만 실행합니다.`);
   }
   if (git(["status", "--porcelain"], context.root).stdout.trim()) {
     throw new SessionError("루트 main worktree에 변경이 있습니다. 다른 사람의 변경을 먼저 확인하십시오.");
@@ -643,14 +715,16 @@ function commandStart(options) {
     throw error;
   }
   process.stdout.write(
-    `[git-session] 생성 완료\n브랜치: ${branch}\nworktree: ${worktree}\nclaim: ${scopes.join(", ")}\n개발 포트: ${port}\n다음: cd "${worktree}"; (cd web; npm ci); node scripts/git-session-manager.mjs serve\n`,
+    `[git-session] 생성 완료\n브랜치: ${branch}\nworktree: ${worktree}\nclaim: ${scopes.join(", ")}\n개발 포트: ${port}\n다음: cd "${worktree}"; node scripts/git-session-manager.mjs serve\n`,
   );
 }
 
 function commandClaim(options) {
   const context = repositoryContext();
   const branch = currentBranch(context.root);
-  if (branch === POLICY.defaultBranch) throw new SessionError("main에서는 claim할 수 없습니다.");
+  if (branch === POLICY.defaultBranch) {
+    throw new SessionError(`${POLICY.defaultBranch}에서는 claim할 수 없습니다.`);
+  }
   const identity = parseBranchIdentity(branch);
   if (requiredOption(options, "ai") !== identity.ai || requiredOption(options, "worker") !== identity.worker) {
     throw new SessionError("브랜치의 사용AI·작업자와 claim 요청이 일치하지 않습니다.");
@@ -737,9 +811,18 @@ function commandServe() {
     );
     return;
   }
-  const web = path.join(claim.worktree, "web");
-  if (!fs.existsSync(path.join(web, "node_modules", "next", "dist", "bin", "next"))) {
-    throw new SessionError(`의존성이 없습니다. 먼저 실행하십시오: cd "${web}"; npm ci`);
+  const config = POLICY.devServer;
+  if (!config) {
+    throw new SessionError("개발 서버가 설정되지 않았습니다: .git-session.json의 devServer");
+  }
+  const cwdPath = normalizeRepoPath(claim.worktree, config.cwd ?? ".");
+  const serverCwd = cwdPath === "." ? claim.worktree : path.join(claim.worktree, cwdPath);
+  const dependencyCheck = config.dependencyCheck
+    ? path.join(serverCwd, normalizeRepoPath(serverCwd, config.dependencyCheck))
+    : null;
+  if (dependencyCheck && !fs.existsSync(dependencyCheck)) {
+    const install = config.installCommand ? `; ${config.installCommand}` : "";
+    throw new SessionError(`의존성이 없습니다. 먼저 실행하십시오: cd "${serverCwd}"${install}`);
   }
   if (current.state === "orphan") {
     process.stdout.write("[git-session] 죽어 있던 개발 서버 기록을 지우고 다시 띄웁니다.\n");
@@ -747,25 +830,17 @@ function commandServe() {
   const logFile = devLogPath(context, claim);
   const out = fs.openSync(logFile, "a");
   try {
-    // `npm run dev` 를 그대로 부르지 않고 같은 두 단계를 직접 띄운다.
-    //
-    // Windows 는 Node 가 `.cmd` 를 직접 spawn 하는 것을 막고(CVE-2024-27980 대응), 셸로
-    // 감싸면 그 `cmd.exe` 가 부모 콘솔을 함께 물어 **터미널을 닫을 때 서버도 같이 죽는다**.
-    // 실제로 그렇게 죽어서 "화면은 멀쩡한데 요청만 실패하는" 상태가 만들어졌다. node 를
-    // 직접 띄우면 셸이 끼지 않아 그 고리가 끊긴다.
-    //
-    // 예전에는 여기서 `web/scripts/ui-build.mjs build` 를 먼저 돌려 iframe 문서를 조립했다.
-    // iframe 을 걷어내며(PR #296) 그 조립기와 `web/package.json` 의 `predev` 가 함께 사라져,
-    // 없는 파일을 부르다 **모든 세션의 개발 서버가 안 떴다.** 이제 `next dev` 만 띄운다.
+    const interpolate = (value) =>
+      String(value)
+        .replaceAll("{port}", String(claim.port))
+        .replaceAll("{worktree}", claim.worktree)
+        .replaceAll("{cwd}", serverCwd);
+    const executable = config.command === "node" ? process.execPath : interpolate(config.command);
+    const args = (config.args ?? []).map(interpolate);
     const child = spawn(
-      process.execPath,
-      [
-        path.join(web, "node_modules", "next", "dist", "bin", "next"),
-        "dev",
-        "-p",
-        String(claim.port),
-      ],
-      { cwd: web, detached: true, stdio: ["ignore", out, out], windowsHide: true },
+      executable,
+      args,
+      { cwd: serverCwd, detached: true, stdio: ["ignore", out, out], windowsHide: true },
     );
     child.unref();
     if (!Number.isInteger(child.pid)) {
@@ -895,7 +970,7 @@ function killProcessTree(pid) {
 }
 
 function devLogPath(context, session) {
-  const directory = path.join(context.commonGitDir, "six-opening-dev-logs");
+  const directory = path.join(context.commonGitDir, `${registryStem(context)}-dev-logs`);
   fs.mkdirSync(directory, { recursive: true });
   return path.join(directory, `${session.id.replace(/[\\/]/gu, "-")}.log`);
 }
@@ -1181,6 +1256,10 @@ function guardPairs(root) {
 }
 
 function commandCheckGuards() {
+  if (!POLICY.guardPairs) {
+    process.stdout.write("[git-session] 가드 쌍 검사 비활성\n");
+    return;
+  }
   const context = repositoryContext();
   const result = guardPairs(context.root);
   if (result.missing.length || result.different.length) {
@@ -1265,7 +1344,7 @@ export function validatePullRequestPayload(payload, policy = POLICY) {
   }
   if (!legacy) {
     const body = pull.body ?? "";
-    const missingSections = REQUIRED_PR_SECTIONS.filter((section) => !body.includes(section));
+    const missingSections = policy.requiredPrSections.filter((section) => !body.includes(section));
     if (missingSections.length > 0) {
       throw new SessionError(`PR 본문 필수 섹션이 없습니다: ${missingSections.join(", ")}`);
     }
@@ -1284,6 +1363,12 @@ function commandCheckPr(options) {
   );
 }
 
+function commandCheckConfig() {
+  process.stdout.write(
+    `[git-session] 설정 통과: AI=${POLICY.allowedAIs.join(",")} · 작업자=${POLICY.allowedWorkers.join(",")} · 기본 브랜치=${POLICY.defaultBranch}\n`,
+  );
+}
+
 function commandInstallHooks() {
   const context = repositoryContext();
   configureHooks(context);
@@ -1291,7 +1376,7 @@ function commandInstallHooks() {
 }
 
 function printHelp() {
-  process.stdout.write(`병렬 Git 세션 관리자\n\n명령:\n  start --ai <codex|claude> --worker <이름> --task <한글-작업명> --path <경로>...\n  claim --ai <codex|claude> --worker <이름> --path <경로>...\n  serve\n  stop\n  status [--json]\n  gc [--dry-run]\n  guard [--file <경로>|--hook-input]\n  check-start\n  heartbeat\n  release\n  check-staged\n  check-push\n  check-branch --branch <브랜치>\n  check-guards\n  check-pr --event <GitHub 이벤트 JSON>\n  install-hooks\n`);
+  process.stdout.write(`병렬 Git 세션 관리자\n\n명령:\n  start --ai <AI> --worker <이름> --task <작업명> --path <경로>...\n  claim --ai <AI> --worker <이름> --path <경로>...\n  serve\n  stop\n  status [--json]\n  gc [--dry-run]\n  guard [--file <경로>|--hook-input]\n  check-start\n  heartbeat\n  release\n  check-staged\n  check-push\n  check-branch --branch <브랜치>\n  check-guards\n  check-pr --event <GitHub 이벤트 JSON>\n  check-config\n  install-hooks\n`);
 }
 
 function dispatch(argv) {
@@ -1313,6 +1398,7 @@ function dispatch(argv) {
     "check-branch": commandCheckBranch,
     "check-guards": commandCheckGuards,
     "check-pr": commandCheckPr,
+    "check-config": commandCheckConfig,
     "install-hooks": commandInstallHooks,
     help: printHelp,
   };

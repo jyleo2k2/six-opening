@@ -1,12 +1,11 @@
 #!/usr/bin/env node
 // 현재 worktree에 배정된 개발 포트를 표준 출력으로 돌려준다.
-// 등록된 세션이 없으면 기본 포트 3000을 쓴다. dev.bat이 이 값을 읽어 넘긴다.
+// 등록된 세션이 없으면 설정의 fallbackPort를 쓴다. dev.bat이 이 값을 읽어 넘긴다.
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const DEFAULT_PORT = 3000;
-const REGISTRY_FILE = "six-opening-sessions.json";
 
 /** worktree의 `.git`은 관제 저장소를 가리키는 파일이다. 일반 저장소면 디렉터리다. */
 function commonGitDir(root) {
@@ -24,11 +23,26 @@ function samePath(left, right) {
   return path.resolve(left).toLowerCase() === path.resolve(right).toLowerCase();
 }
 
+function readPolicy(root) {
+  const gitDir = commonGitDir(root);
+  const controlRoot = gitDir && path.basename(gitDir) === ".git" ? path.dirname(gitDir) : root;
+  const configPath = [path.join(root, ".git-session.json"), path.join(controlRoot, ".git-session.json")]
+    .find((candidate) => fs.existsSync(candidate));
+  if (!configPath) {
+    return { fallbackPort: DEFAULT_PORT, registryName: path.basename(controlRoot) };
+  }
+  const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+  return {
+    fallbackPort: Number.isInteger(config.fallbackPort) ? config.fallbackPort : DEFAULT_PORT,
+    registryName: config.registryName || path.basename(controlRoot),
+  };
+}
+
 function readSessions(root) {
   const gitDir = commonGitDir(root);
   if (!gitDir) return [];
 
-  const registry = path.join(gitDir, REGISTRY_FILE);
+  const registry = path.join(gitDir, `${readPolicy(root).registryName}-sessions.json`);
   if (!fs.existsSync(registry)) return [];
 
   try {
@@ -49,7 +63,7 @@ export function findManagedDevPort(root) {
 }
 
 export function findDevPort(root) {
-  return findManagedDevPort(root) ?? DEFAULT_PORT;
+  return findManagedDevPort(root) ?? readPolicy(root).fallbackPort;
 }
 
 export function findReservedDevPorts(root) {
